@@ -13,12 +13,11 @@ export const HOUSEHOLD = {
 
   // Gift sources. `balance: true` means the source counts toward the balance.
   // Order here is the order used in the chart and its legend.
-  // TODO: replace the two grandparent placeholders with real names.
   sources: [
     { name: "Us", balance: true, kind: "us" },
     { name: "Santa", balance: true, kind: "us" },
-    { name: "Grandma & Grandpa (my parents)", balance: false, kind: "grandparents" },
-    { name: "Her dad & Lori", balance: false, kind: "grandparents" },
+    { name: "Nana and GrandPa", balance: false, kind: "grandparents" },
+    { name: "Pawpaw and Lori", balance: false, kind: "grandparents" },
   ],
 
   // Category applies only to gifts from "Us". The first four make up the checklist.
