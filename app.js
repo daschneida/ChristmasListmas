@@ -252,7 +252,7 @@ function renderDashboard() {
 
   return `
     <header class="topbar">
-      <h1>Household Budget</h1>
+      <h1>ChristmasListmas</h1>
       <div class="controls">
         <label class="sr-only" for="year-select">Year</label>
         <select id="year-select" data-action="year" aria-label="Year" style="width:auto;min-height:40px">
@@ -681,7 +681,7 @@ document.addEventListener("change", (e) => {
   try {
     state.client = await makeClient();
   } catch (err) {
-    app.innerHTML = `<div class="login"><h1>Household Budget</h1><div class="error">Could not start: ${esc(err.message)}</div></div>`;
+    app.innerHTML = `<div class="login"><h1>ChristmasListmas</h1><div class="error">Could not start: ${esc(err.message)}</div></div>`;
     return;
   }
   const { data } = await state.client.auth.getSession();

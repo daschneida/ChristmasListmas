@@ -81,5 +81,5 @@ placeholders. Commit and push; the site redeploys.
   site says it cannot load, open the Supabase dashboard and click **Restore**.
   Nothing is lost.
 - Add the site to a phone home screen (Share → Add to Home Screen on iPhone). It
-  shows as "Budget".
+  shows as "Listmas".
 - The page has a `noindex` tag and shows only a sign-in form until logged in.

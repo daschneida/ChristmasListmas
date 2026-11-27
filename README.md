@@ -1,4 +1,4 @@
-# Household Budget
+# ChristmasListmas
 
 A small, private, phone-first tracker. Static front end on GitHub Pages, data and
 login in Supabase. Nothing is shown until an allowed account signs in, and the
