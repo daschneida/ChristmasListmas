@@ -1,0 +1,705 @@
+// Household Budget — front end.
+// Static ES module. Talks to Supabase directly; row-level security in the
+// database is the real access control, the UI only hides things until login.
+
+import { HOUSEHOLD } from "./config.js";
+import { ENV } from "./env.js";
+
+const KIDS = HOUSEHOLD.kids;
+const FAMILY = HOUSEHOLD.familyRecipient;
+const RECIPIENTS = [...KIDS, FAMILY];
+const SOURCES = HOUSEHOLD.sources;
+const SOURCE_NAMES = SOURCES.map((s) => s.name);
+const BALANCE_SOURCES = new Set(SOURCES.filter((s) => s.balance).map((s) => s.name));
+const GRAND_SOURCES = SOURCES.filter((s) => !s.balance).map((s) => s.name);
+const CATEGORIES = HOUSEHOLD.categories;
+const CHECKLIST = HOUSEHOLD.checklist;
+const STATUSES = HOUSEHOLD.statuses;
+const BUYERS = HOUSEHOLD.buyers;
+const US = "Us";
+const THIS_YEAR = new Date().getFullYear();
+
+const state = {
+  client: null,
+  session: null,
+  member: null, // true / false once checked
+  gifts: [],
+  loading: false,
+  loadError: null,
+  year: THIS_YEAR,
+  filters: { recipient: "", source: "", status: "" },
+  sort: { col: "created_at", asc: false },
+  chartActive: null,
+  editing: null, // null | "new" | gift id
+  authError: null,
+  busy: false,
+};
+
+const app = document.getElementById("app");
+const sheetRoot = document.createElement("div");
+document.body.appendChild(sheetRoot);
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+const esc = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const money = (n) => {
+  const v = Number(n) || 0;
+  const whole = Math.abs(v - Math.round(v)) < 0.005;
+  return "$" + v.toLocaleString("en-US", { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 });
+};
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const isUrl = (s) => /^https?:\/\//i.test(s || "");
+const hostOf = (s) => { try { return new URL(s).hostname.replace(/^www\./, ""); } catch { return s; } };
+const sourceIndex = (name) => Math.max(0, SOURCE_NAMES.indexOf(name));
+const seriesVar = (i) => `var(--series-${(i % 6) + 1})`;
+const SERIES_TEXT_WHITE = new Set([1, 3]); // blue, coral: white labels
+
+let toastTimer;
+function toast(msg) {
+  let el = document.querySelector(".toast");
+  if (!el) { el = document.createElement("div"); el.className = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.textContent = msg;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.remove(), 2600);
+}
+
+// ---------------------------------------------------------------------------
+// Data
+// ---------------------------------------------------------------------------
+async function makeClient() {
+  if (ENV.MOCK) {
+    const { createMockClient } = await import("./dev/mock-client.js");
+    return createMockClient();
+  }
+  const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm");
+  return createClient(ENV.SUPABASE_URL, ENV.SUPABASE_ANON_KEY);
+}
+
+async function loadGifts() {
+  state.loading = true;
+  state.loadError = null;
+  render();
+  const { data, error } = await state.client.from("gifts").select("*").order("created_at", { ascending: false });
+  state.loading = false;
+  if (error) { state.loadError = error.message; state.gifts = []; }
+  else state.gifts = data || [];
+  render();
+}
+
+async function checkMembership() {
+  const { data, error } = await state.client.rpc("is_household_member");
+  state.member = !error && data === true;
+}
+
+let channel = null;
+function subscribeRealtime() {
+  if (channel || !state.client.channel) return;
+  channel = state.client
+    .channel("gifts-live")
+    .on("postgres_changes", { event: "*", schema: "public", table: "gifts" }, (payload) => {
+      if (payload.eventType === "DELETE") {
+        state.gifts = state.gifts.filter((g) => g.id !== payload.old.id);
+      } else {
+        const row = payload.new;
+        const i = state.gifts.findIndex((g) => g.id === row.id);
+        if (i >= 0) state.gifts[i] = row; else state.gifts.unshift(row);
+      }
+      render();
+    })
+    .subscribe();
+}
+
+function unsubscribeRealtime() {
+  if (channel && state.client.removeChannel) state.client.removeChannel(channel);
+  channel = null;
+}
+
+function upsertLocal(row) {
+  const i = state.gifts.findIndex((g) => g.id === row.id);
+  if (i >= 0) state.gifts[i] = row; else state.gifts.unshift(row);
+}
+
+async function saveGift(values, id) {
+  state.busy = true;
+  let res;
+  if (id) res = await state.client.from("gifts").update(values).eq("id", id).select().single();
+  else res = await state.client.from("gifts").insert(values).select().single();
+  state.busy = false;
+  if (res.error) { toast(`Could not save: ${res.error.message}`); return false; }
+  upsertLocal(res.data);
+  toast(id ? "Saved" : "Added");
+  return true;
+}
+
+async function deleteGift(id) {
+  state.busy = true;
+  const { error } = await state.client.from("gifts").delete().eq("id", id);
+  state.busy = false;
+  if (error) { toast(`Could not delete: ${error.message}`); return false; }
+  state.gifts = state.gifts.filter((g) => g.id !== id);
+  toast("Deleted");
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Calculations
+// ---------------------------------------------------------------------------
+function giftsForYear() {
+  return state.gifts.filter((g) => Number(g.year) === Number(state.year));
+}
+
+function yearsAvailable() {
+  const ys = new Set(state.gifts.map((g) => Number(g.year)));
+  ys.add(THIS_YEAR);
+  ys.add(state.year);
+  return [...ys].sort((a, b) => b - a);
+}
+
+function kidTotals(gifts) {
+  const per = Object.fromEntries(KIDS.map((k) => [k, {
+    spend: 0, count: 0, grandSpend: 0, grandCount: 0,
+    bySource: Object.fromEntries(SOURCE_NAMES.map((s) => [s, { spend: 0, count: 0 }])),
+    total: 0,
+  }]));
+  for (const g of gifts) {
+    const t = per[g.recipient];
+    if (!t) continue;
+    const price = Number(g.price) || 0;
+    const bs = t.bySource[g.source] || (t.bySource[g.source] = { spend: 0, count: 0 });
+    bs.spend += price; bs.count += 1; t.total += price;
+    if (BALANCE_SOURCES.has(g.source)) { t.spend += price; t.count += 1; }
+    else { t.grandSpend += price; t.grandCount += 1; }
+  }
+  return per;
+}
+
+function leaderOf(per) {
+  return KIDS.reduce((best, k) => {
+    if (!best) return k;
+    const a = per[k], b = per[best];
+    if (a.spend > b.spend) return k;
+    if (a.spend === b.spend && a.count > b.count) return k;
+    return best;
+  }, null);
+}
+
+function behindText(kid, per, leader) {
+  if (kid === leader) return `${kid} has the most so far.`;
+  const d = per[leader].spend - per[kid].spend;
+  const n = per[leader].count - per[kid].count;
+  if (d === 0 && n === 0) return `${kid}: even with ${leader}.`;
+  let parts = money(d);
+  if (n > 0) parts += ` and ${plural(n, "gift")}`;
+  let line = `${kid}: ${parts} behind ${leader}`;
+  if (n === 0) line += ", same gift count";
+  else if (n < 0) line += `, ${plural(-n, "gift")} ahead`;
+  return line + ".";
+}
+
+function checklistFor(kid, gifts) {
+  return CHECKLIST.map((cat) => {
+    const items = gifts.filter((g) => g.recipient === kid && g.source === US && g.category === cat);
+    return { cat, items };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+function render() {
+  if (!state.session) { app.innerHTML = renderLogin(); return; }
+  if (state.member === false) { app.innerHTML = renderNotMember(); return; }
+  app.innerHTML = renderDashboard();
+}
+
+function renderLogin() {
+  return `
+    <div class="login">
+      <h1>Household Budget</h1>
+      <p class="hint">Sign in to continue.</p>
+      <form id="login-form" autocomplete="on">
+        <label class="field"><span>Email</span>
+          <input type="email" name="email" autocomplete="username" required inputmode="email" autocapitalize="none">
+        </label>
+        <label class="field"><span>Password</span>
+          <input type="password" name="password" autocomplete="current-password" required>
+        </label>
+        ${state.authError ? `<div class="error" role="alert">${esc(state.authError)}</div>` : ""}
+        <button class="btn btn-primary" type="submit" ${state.busy ? "disabled" : ""} style="width:100%">${state.busy ? "Signing in…" : "Sign in"}</button>
+      </form>
+    </div>`;
+}
+
+function renderNotMember() {
+  return `
+    <div class="login">
+      <h1>Household Budget</h1>
+      <div class="error" role="alert">This account is not part of the household.</div>
+      <button class="btn" type="button" data-action="signout">Sign out</button>
+    </div>`;
+}
+
+function renderDashboard() {
+  const gifts = giftsForYear();
+  const kidGifts = gifts.filter((g) => g.recipient !== FAMILY);
+  const familyGifts = gifts.filter((g) => g.recipient === FAMILY);
+  const per = kidTotals(kidGifts);
+  const leader = leaderOf(per);
+
+  return `
+    <header class="topbar">
+      <h1>Household Budget</h1>
+      <div class="controls">
+        <label class="sr-only" for="year-select">Year</label>
+        <select id="year-select" data-action="year" aria-label="Year" style="width:auto;min-height:40px">
+          ${yearsAvailable().map((y) => `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`).join("")}
+        </select>
+        <button class="btn btn-small" type="button" data-action="signout">Sign out</button>
+      </div>
+    </header>
+
+    ${state.loadError ? `<div class="error" role="alert">Could not load gifts: ${esc(state.loadError)}</div>` : ""}
+    ${state.loading && !state.gifts.length ? `<p class="notice">Loading…</p>` : ""}
+
+    ${renderBalanceSummary(per, leader)}
+    ${renderKidCards(per, kidGifts)}
+    ${renderChart(per)}
+    ${renderFamily(familyGifts)}
+    ${renderStatus(gifts)}
+    ${renderGiftTable()}
+
+    <button class="btn btn-primary fab" type="button" data-action="add">+ Add gift</button>`;
+}
+
+function renderBalanceSummary(per, leader) {
+  return `
+    <section class="panel" aria-labelledby="h-balance">
+      <div class="panel-head">
+        <h2 id="h-balance">Balance</h2>
+        <span class="kicker">Us + Santa only · ${state.year}</span>
+      </div>
+      <table class="summary-table">
+        <thead><tr><th scope="col">Child</th><th scope="col">Spent</th><th scope="col">Gifts</th></tr></thead>
+        <tbody>
+          ${KIDS.map((k) => `
+            <tr>
+              <th scope="row">${esc(k)}${k === leader ? " <span class='sr-only'>(most)</span>" : ""}</th>
+              <td class="big">${money(per[k].spend)}</td>
+              <td class="big">${per[k].count}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+      <ul class="behind">
+        ${KIDS.map((k) => `<li>${esc(behindText(k, per, leader))}</li>`).join("")}
+      </ul>
+    </section>`;
+}
+
+function renderKidCards(per, kidGifts) {
+  return `
+    <section class="panel" aria-labelledby="h-kids">
+      <div class="panel-head">
+        <h2 id="h-kids">Each child</h2>
+        <span class="kicker">Want · Need · Wear · Read from Us</span>
+      </div>
+      <div class="cards">
+        ${KIDS.map((k) => {
+          const t = per[k];
+          const list = checklistFor(k, kidGifts);
+          return `
+            <article class="card" aria-label="${esc(k)}">
+              <h3>${esc(k)}</h3>
+              <div class="stat"><span class="num">${money(t.spend)}</span><span class="lbl">${plural(t.count, "gift")} toward balance</span></div>
+              <hr>
+              <ul class="checklist">
+                ${list.map(({ cat, items }) => `
+                  <li class="${items.length ? "done" : "missing"}">
+                    <span class="box" aria-hidden="true">${items.length ? "✓" : ""}</span>
+                    <span class="what">${cat}</span>
+                    <span class="items">${items.length ? esc(items.map((g) => g.item).join(", ")) : "nothing yet"}</span>
+                  </li>`).join("")}
+              </ul>
+              <hr>
+              ${GRAND_SOURCES.map((s) => `
+                <div class="muted-row"><span>${esc(s)}</span><span>${money(t.bySource[s]?.spend || 0)} · ${t.bySource[s]?.count || 0}</span></div>`).join("")}
+              <div class="muted-row" style="font-weight:600"><span>Grandparents total</span><span>${money(t.grandSpend)} · ${plural(t.grandCount, "gift")}</span></div>
+            </article>`;
+        }).join("")}
+      </div>
+    </section>`;
+}
+
+function renderChart(per) {
+  const W = 360, LABEL = 66, PAD_R = 58, ROW = 28, GAP = 12, TOP = 4;
+  const H = TOP + KIDS.length * (ROW + GAP);
+  const plotW = W - LABEL - PAD_R;
+  const max = Math.max(1, ...KIDS.map((k) => per[k].total));
+  const x = (v) => (v / max) * plotW;
+
+  const rows = KIDS.map((k, ri) => {
+    const y = TOP + ri * (ROW + GAP);
+    let cursor = 0;
+    const segs = SOURCE_NAMES.map((s, si) => {
+      const v = per[k].bySource[s]?.spend || 0;
+      if (v <= 0) return "";
+      const w = x(v);
+      const x0 = LABEL + x(cursor);
+      cursor += v;
+      const key = `${k}|${s}`;
+      const active = state.chartActive === key ? "active" : "";
+      const label = w > 40 ? `<text x="${x0 + 6}" y="${y + ROW / 2 + 4}" fill="${SERIES_TEXT_WHITE.has(si) ? "#fff" : "#000"}" pointer-events="none">${money(v)}</text>` : "";
+      return `<g class="seg ${active}" data-chart="${esc(key)}" tabindex="0" role="button" aria-label="${esc(k)}, ${esc(s)}: ${money(v)}">
+          <rect x="${x0}" y="${y}" width="${w}" height="${ROW}" fill="${seriesVar(si)}"><title>${esc(k)} · ${esc(s)} · ${money(v)}</title></rect>
+          ${label}
+        </g>`;
+    }).join("");
+    const total = per[k].total;
+    return `
+      <text class="axis-label" x="0" y="${y + ROW / 2 + 5}">${esc(k)}</text>
+      <line x1="${LABEL}" y1="${y}" x2="${LABEL}" y2="${y + ROW}" stroke="#797979" stroke-width="1"/>
+      ${segs}
+      <text class="total" x="${LABEL + x(total) + 6}" y="${y + ROW / 2 + 5}">${money(total)}</text>`;
+  }).join("");
+
+  let caption = "Tap a bar segment for details.";
+  if (state.chartActive) {
+    const [k, s] = state.chartActive.split("|");
+    const bs = per[k]?.bySource[s];
+    if (bs) caption = `${k} · ${s} · ${money(bs.spend)} (${plural(bs.count, "gift")})`;
+  }
+
+  return `
+    <section class="panel" aria-labelledby="h-chart">
+      <div class="panel-head">
+        <h2 id="h-chart">Spending by source</h2>
+        <span class="kicker">All sources, per child</span>
+      </div>
+      <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Stacked bars of each child's spending by source">
+        ${rows}
+      </svg>
+      <div class="chart-caption" aria-live="polite">${esc(caption)}</div>
+      <ul class="legend" aria-label="Legend">
+        ${SOURCE_NAMES.map((s, i) => `<li><span class="swatch" style="background:${seriesVar(i)}"></span>${esc(s)}</li>`).join("")}
+      </ul>
+      <details class="table-view">
+        <summary>Show as table</summary>
+        <table class="data-table">
+          <thead><tr><th>Child</th>${SOURCE_NAMES.map((s) => `<th>${esc(s)}</th>`).join("")}<th>Total</th></tr></thead>
+          <tbody>
+            ${KIDS.map((k) => `<tr><td>${esc(k)}</td>${SOURCE_NAMES.map((s) => `<td>${money(per[k].bySource[s]?.spend || 0)}</td>`).join("")}<td>${money(per[k].total)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </details>
+    </section>`;
+}
+
+function renderFamily(familyGifts) {
+  const total = familyGifts.reduce((a, g) => a + (Number(g.price) || 0), 0);
+  return `
+    <section class="panel" aria-labelledby="h-family">
+      <div class="panel-head">
+        <h2 id="h-family">Family gifts</h2>
+        <span class="kicker">${money(total)} · ${plural(familyGifts.length, "gift")} · not in the balance</span>
+      </div>
+      ${familyGifts.length ? `
+        <ul class="plain-list">
+          ${familyGifts.map((g) => `
+            <li data-edit="${esc(g.id)}" tabindex="0" role="button">
+              <span><strong>${esc(g.item)}</strong><span class="sub">${esc(g.source)}${g.store ? " · " + esc(isUrl(g.store) ? hostOf(g.store) : g.store) : ""}</span></span>
+              <span style="text-align:right">${money(g.price)}<span class="sub"><span class="pill status-${esc(g.status)}">${esc(g.status)}</span></span></span>
+            </li>`).join("")}
+        </ul>` : `<p class="empty">No family gifts yet.</p>`}
+    </section>`;
+}
+
+function renderStatus(gifts) {
+  const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+  for (const g of gifts) if (counts[g.status] !== undefined) counts[g.status] += 1;
+  const total = gifts.length || 1;
+  const colors = ["var(--status-idea)", "var(--status-ordered)", "var(--status-arrived)", "var(--status-wrapped)"];
+  return `
+    <section class="panel" aria-labelledby="h-status">
+      <div class="panel-head">
+        <h2 id="h-status">Progress</h2>
+        <span class="kicker">${plural(gifts.length, "gift")} in ${state.year}</span>
+      </div>
+      <div class="status-bar" aria-hidden="true">
+        ${STATUSES.map((s, i) => `<span style="flex:${counts[s]} 1 0;background:${colors[i]}" title="${s}: ${counts[s]}"></span>`).join("")}
+      </div>
+      <ul class="status-list">
+        ${STATUSES.map((s, i) => `<li><span class="num">${counts[s]}</span><span class="lbl"><span class="swatch" style="background:${colors[i]}"></span>${s}</span></li>`).join("")}
+      </ul>
+    </section>`;
+}
+
+function filteredSortedGifts() {
+  const f = state.filters;
+  let rows = giftsForYear().filter((g) =>
+    (!f.recipient || g.recipient === f.recipient) &&
+    (!f.source || g.source === f.source) &&
+    (!f.status || g.status === f.status));
+  const { col, asc } = state.sort;
+  const dir = asc ? 1 : -1;
+  const rank = {
+    recipient: (g) => RECIPIENTS.indexOf(g.recipient),
+    source: (g) => sourceIndex(g.source),
+    status: (g) => STATUSES.indexOf(g.status),
+    price: (g) => Number(g.price) || 0,
+    item: (g) => (g.item || "").toLowerCase(),
+    category: (g) => (g.category ? CATEGORIES.indexOf(g.category) : 99),
+    bought_by: (g) => g.bought_by || "~",
+    created_at: (g) => g.created_at || "",
+  }[col] || ((g) => g[col]);
+  rows.sort((a, b) => { const x = rank(a), y = rank(b); return (x > y ? 1 : x < y ? -1 : 0) * dir; });
+  return rows;
+}
+
+function renderGiftTable() {
+  const rows = filteredSortedGifts();
+  const total = rows.reduce((a, g) => a + (Number(g.price) || 0), 0);
+  const sel = (name, label, options, value) => `
+    <label><span class="sr-only">${label}</span>
+      <select data-filter="${name}" aria-label="${label}">
+        <option value="">All ${label.toLowerCase()}</option>
+        ${options.map((o) => `<option value="${esc(o)}" ${o === value ? "selected" : ""}>${esc(o)}</option>`).join("")}
+      </select>
+    </label>`;
+  const th = (col, label, cls = "") => {
+    const active = state.sort.col === col;
+    const arrow = active ? (state.sort.asc ? "▲" : "▼") : "";
+    return `<th scope="col" class="${cls}" aria-sort="${active ? (state.sort.asc ? "ascending" : "descending") : "none"}"><button type="button" data-sort="${col}">${label} <span aria-hidden="true">${arrow}</span></button></th>`;
+  };
+  return `
+    <section class="panel" aria-labelledby="h-gifts">
+      <div class="panel-head">
+        <h2 id="h-gifts">All gifts</h2>
+        <button class="btn btn-small" type="button" data-action="add">+ Add</button>
+      </div>
+      <div class="filters">
+        ${sel("recipient", "Recipients", RECIPIENTS, state.filters.recipient)}
+        ${sel("source", "Sources", SOURCE_NAMES, state.filters.source)}
+        ${sel("status", "Statuses", STATUSES, state.filters.status)}
+        <label><span class="sr-only">Year</span>
+          <select data-action="year" aria-label="Year">
+            ${yearsAvailable().map((y) => `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+      <div class="filters-meta">
+        <span>${plural(rows.length, "gift")} · ${money(total)}</span>
+        <span>Tap a row to edit</span>
+      </div>
+      ${rows.length ? `
+      <div class="table-wrap">
+        <table class="gift-table">
+          <thead><tr>
+            ${th("item", "Item")}${th("recipient", "For")}${th("source", "From")}${th("category", "Category")}${th("price", "Price", "num")}${th("status", "Status")}${th("bought_by", "Bought by")}
+          </tr></thead>
+          <tbody>
+            ${rows.map((g) => `
+              <tr data-edit="${esc(g.id)}" tabindex="0">
+                <td><span class="item">${esc(g.item)}</span>
+                  ${g.store ? `<span class="sub">${isUrl(g.store) ? `<a href="${esc(g.store)}" target="_blank" rel="noopener noreferrer" data-stop>${esc(hostOf(g.store))}</a>` : esc(g.store)}</span>` : ""}
+                  ${g.notes ? `<span class="sub">${esc(g.notes)}</span>` : ""}
+                </td>
+                <td>${esc(g.recipient)}</td>
+                <td>${esc(g.source)}</td>
+                <td>${esc(g.category || "")}</td>
+                <td class="num">${money(g.price)}</td>
+                <td><span class="pill status-${esc(g.status)}">${esc(g.status)}</span></td>
+                <td>${esc(g.bought_by || "")}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>` : `<p class="empty">No gifts match.</p>`}
+    </section>`;
+}
+
+// ---------------------------------------------------------------------------
+// Add / edit sheet
+// ---------------------------------------------------------------------------
+function openSheet(id) {
+  const g = id ? state.gifts.find((x) => x.id === id) : null;
+  state.editing = id || "new";
+  const v = g || { recipient: KIDS[0], item: "", source: US, price: "", category: "", status: "Idea", bought_by: "", store: "", notes: "", year: state.year };
+  const radios = (name, options, value, labels) => `
+    <div class="segmented" role="radiogroup">
+      ${options.map((o) => `<label><input type="radio" name="${name}" value="${esc(o)}" ${o === value ? "checked" : ""}><span>${esc(labels ? labels(o) : o)}</span></label>`).join("")}
+    </div>`;
+
+  sheetRoot.innerHTML = `
+    <dialog class="sheet" id="sheet" aria-labelledby="sheet-title">
+      <form id="gift-form" method="dialog" novalidate>
+        <div class="sheet-head">
+          <h2 id="sheet-title" style="margin:0">${g ? "Edit gift" : "Add gift"}</h2>
+          <button class="btn btn-small" type="button" data-action="close">Close</button>
+        </div>
+        <fieldset><legend>For</legend>${radios("recipient", RECIPIENTS, v.recipient)}</fieldset>
+        <label class="field"><span>Item</span><input type="text" name="item" value="${esc(v.item)}" required autocomplete="off" enterkeyhint="next"></label>
+        <label class="field"><span>From</span>
+          <select name="source">${SOURCE_NAMES.map((s) => `<option value="${esc(s)}" ${s === v.source ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
+        </label>
+        <div class="row">
+          <label class="field"><span>Price</span><span class="price-input"><input type="number" name="price" inputmode="decimal" step="0.01" min="0" value="${esc(v.price)}" placeholder="0"></span></label>
+          <label class="field"><span>Year</span><input type="number" name="year" inputmode="numeric" min="2000" max="2100" value="${esc(v.year)}"></label>
+        </div>
+        <fieldset id="category-field" ${v.source === US ? "" : "hidden"}><legend>Category (gifts from Us)</legend>
+          ${radios("category", CATEGORIES, v.category || "")}
+        </fieldset>
+        <fieldset><legend>Status</legend>${radios("status", STATUSES, v.status)}</fieldset>
+        <label class="field"><span>Bought by</span>
+          <select name="bought_by"><option value="">—</option>${BUYERS.map((b) => `<option value="${esc(b)}" ${b === v.bought_by ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>
+        </label>
+        <label class="field"><span>Store or link</span><input type="text" name="store" value="${esc(v.store)}" autocomplete="off" inputmode="url" placeholder="Target, or https://…"></label>
+        <label class="field"><span>Notes</span><textarea name="notes" rows="2">${esc(v.notes)}</textarea></label>
+        <div class="sheet-actions">
+          ${g ? `<button class="btn btn-danger" type="button" data-action="delete">Delete</button>` : ""}
+          <span class="spacer"></span>
+          <button class="btn" type="button" data-action="close">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save</button>
+        </div>
+      </form>
+    </dialog>`;
+  const dlg = document.getElementById("sheet");
+  dlg.addEventListener("close", () => { state.editing = null; sheetRoot.innerHTML = ""; });
+  dlg.showModal();
+  if (!g) dlg.querySelector("[name=item]").focus();
+}
+
+function closeSheet() {
+  const dlg = document.getElementById("sheet");
+  if (dlg?.open) dlg.close();
+}
+
+function readForm(form) {
+  const fd = new FormData(form);
+  const source = fd.get("source");
+  const item = String(fd.get("item") || "").trim();
+  const priceRaw = String(fd.get("price") || "").trim();
+  const price = priceRaw === "" ? 0 : Math.round(Number(priceRaw) * 100) / 100;
+  const year = parseInt(fd.get("year"), 10);
+  return {
+    values: {
+      recipient: fd.get("recipient"),
+      item,
+      source,
+      price: Number.isFinite(price) && price >= 0 ? price : NaN,
+      category: source === US ? (fd.get("category") || null) : null,
+      status: fd.get("status"),
+      bought_by: fd.get("bought_by") || null,
+      store: String(fd.get("store") || "").trim() || null,
+      notes: String(fd.get("notes") || "").trim() || null,
+      year: Number.isFinite(year) ? year : THIS_YEAR,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+document.addEventListener("submit", async (e) => {
+  if (e.target.id === "login-form") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    state.busy = true; state.authError = null; render();
+    const { error } = await state.client.auth.signInWithPassword({ email: String(fd.get("email")).trim(), password: fd.get("password") });
+    state.busy = false;
+    if (error) { state.authError = error.message; render(); }
+    return;
+  }
+  if (e.target.id === "gift-form") {
+    e.preventDefault();
+    const { values } = readForm(e.target);
+    if (!values.item) { e.target.querySelector("[name=item]").focus(); toast("Give the gift a name"); return; }
+    if (!Number.isFinite(values.price)) { e.target.querySelector("[name=price]").focus(); toast("Price must be a number"); return; }
+    const id = state.editing === "new" ? null : state.editing;
+    const ok = await saveGift(values, id);
+    if (ok) { if (values.year !== state.year) state.year = values.year; closeSheet(); render(); }
+  }
+});
+
+document.addEventListener("click", async (e) => {
+  const stop = e.target.closest("[data-stop]");
+  if (stop) { e.stopPropagation(); return; }
+
+  const actionEl = e.target.closest("[data-action]");
+  if (actionEl) {
+    const action = actionEl.dataset.action;
+    if (action === "signout") { await state.client.auth.signOut(); return; }
+    if (action === "add") { openSheet(null); return; }
+    if (action === "close") { closeSheet(); return; }
+    if (action === "delete") {
+      const id = state.editing;
+      const g = state.gifts.find((x) => x.id === id);
+      if (g && confirm(`Delete "${g.item}"?`)) { if (await deleteGift(id)) { closeSheet(); render(); } }
+      return;
+    }
+  }
+
+  const sortBtn = e.target.closest("[data-sort]");
+  if (sortBtn) {
+    const col = sortBtn.dataset.sort;
+    if (state.sort.col === col) state.sort.asc = !state.sort.asc;
+    else state.sort = { col, asc: col !== "price" && col !== "created_at" };
+    render();
+    return;
+  }
+
+  const seg = e.target.closest("[data-chart]");
+  if (seg) { state.chartActive = state.chartActive === seg.dataset.chart ? null : seg.dataset.chart; render(); return; }
+
+  const row = e.target.closest("[data-edit]");
+  if (row) { openSheet(row.dataset.edit); }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const t = e.target;
+  if (t.matches("[data-edit], [data-chart]")) { e.preventDefault(); t.click(); }
+});
+
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.matches("[data-action=year]")) { state.year = Number(t.value); render(); return; }
+  if (t.matches("[data-filter]")) { state.filters[t.dataset.filter] = t.value; render(); return; }
+  if (t.matches("#gift-form [name=source]")) {
+    const fs = document.getElementById("category-field");
+    const isUs = t.value === US;
+    fs.hidden = !isUs;
+    if (!isUs) fs.querySelectorAll("input[type=radio]").forEach((r) => (r.checked = false));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+(async function boot() {
+  try {
+    state.client = await makeClient();
+  } catch (err) {
+    app.innerHTML = `<div class="login"><h1>Household Budget</h1><div class="error">Could not start: ${esc(err.message)}</div></div>`;
+    return;
+  }
+  const { data } = await state.client.auth.getSession();
+  state.session = data?.session || null;
+  render();
+
+  async function onSignedIn() {
+    await checkMembership();
+    render();
+    if (state.member) { subscribeRealtime(); await loadGifts(); }
+  }
+
+  if (state.session) onSignedIn();
+
+  state.client.auth.onAuthStateChange((event, session) => {
+    const had = !!state.session;
+    state.session = session;
+    if (session && !had) { state.authError = null; onSignedIn(); }
+    else if (!session) { state.member = null; state.gifts = []; unsubscribeRealtime(); closeSheet(); render(); }
+  });
+})();

@@ -1,0 +1,7 @@
+# Local-only Supabase connection file (generated from repo variables at deploy time)
+env.js
+# Build output
+dist/
+# OS / editor
+.DS_Store
+.claude/
