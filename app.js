@@ -75,7 +75,7 @@ async function makeClient() {
     const { createMockClient } = await import("./dev/mock-client.js");
     return createMockClient();
   }
-  const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm");
+  const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/+esm");
   return createClient(ENV.SUPABASE_URL, ENV.SUPABASE_ANON_KEY);
 }
 
