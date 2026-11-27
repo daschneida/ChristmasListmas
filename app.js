@@ -219,7 +219,7 @@ function render() {
 function renderLogin() {
   return `
     <div class="login">
-      <h1>Household Budget</h1>
+      <h1>ChristmasListmas</h1>
       <p class="hint">Sign in to continue.</p>
       <form id="login-form" autocomplete="on">
         <label class="field"><span>Email</span>
@@ -237,8 +237,8 @@ function renderLogin() {
 function renderNotMember() {
   return `
     <div class="login">
-      <h1>Household Budget</h1>
-      <div class="error" role="alert">This account is not part of the household.</div>
+      <h1>ChristmasListmas</h1>
+      <div class="error" role="alert">This account is not part of the household. Check that this email is listed in household_members (see SETUP.md).</div>
       <button class="btn" type="button" data-action="signout">Sign out</button>
     </div>`;
 }
