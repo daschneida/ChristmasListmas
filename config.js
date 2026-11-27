@@ -8,8 +8,8 @@ export const HOUSEHOLD = {
   // The shared recipient for gifts the whole family gets (left out of the balance).
   familyRecipient: "Family",
 
-  // Who can be marked as the buyer. TODO: replace the second name.
-  buyers: ["Austin", "Wife"],
+  // Who can be marked as the buyer.
+  buyers: ["Austin", "Jessica"],
 
   // Gift sources. `balance: true` means the source counts toward the balance.
   // Order here is the order used in the chart and its legend.
