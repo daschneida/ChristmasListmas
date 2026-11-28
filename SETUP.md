@@ -110,6 +110,27 @@ but a real browser, so Target links fill in the name only. Some sites (Lego and
 Etsy in a quick test) block automated visits entirely; the sheet says so and you
 type the details in. Amazon is hit-or-miss for the same reason.
 
+## 9. Add from the share sheet (optional)
+
+**Android.** Once the app is on the home screen (step 8 notes), it appears in the
+share sheet of other apps. Share a product page from the Amazon or Target app to
+**Listmas** and the add sheet opens with the link looked up.
+
+**iPhone.** Home-screen web apps can't appear in the share sheet, so make a
+Shortcut once (Shortcuts app → **+**):
+
+1. Tap the **i** at the bottom, turn on **Show in Share Sheet**, and under
+   *Share Sheet Types* keep only **URLs**.
+2. Add action **URL Encode** (input: *Shortcut Input*).
+3. Add action **Text** and type: `https://daschneida.github.io/ChristmasListmas/?add=`
+   then insert the **URL Encoded Text** variable right after the `=`.
+4. Add action **Open URLs** (input: the Text).
+5. Name it **Add to Listmas** and save.
+
+Now in Amazon, Target or Safari: Share → **Add to Listmas**. It opens in Safari
+(not the home-screen copy, an iOS limit), signed in after the first time, with
+the add sheet filled in.
+
 ## Notes
 
 - Supabase free-tier projects pause after about a week with no activity. If the

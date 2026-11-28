@@ -36,7 +36,9 @@ Then open http://localhost:8765/.
 - Only gifts from **Us** and **Santa** count toward the balance.
 - Grandparent gifts are tracked and shown per child but never counted.
 - Gifts for **Family** are listed separately and left out.
-- Bottom tabs: Overview, Add gift, Gifts (tap a row to edit), Report (one column per child, Print / PDF).
+- Bottom tabs: Overview, Add gift, Gifts (tap a row to edit, tap the status pill to advance it), Wrap (wrapping night checklist), Report (one column per child, Print / PDF, Share list).
+- Share a gift as a text from its edit sheet; share a whole child's list from the Report.
+- Open the app with `?add=<link>` (or share to it on Android) and the add sheet opens pre-filled (SETUP.md step 9).
 - Paste a store link into **Store or link** and the name and price fill in (needs the edge function from SETUP.md step 8).
 - The balance is feedback only: it shows how far each child is behind the child with
   the most, in dollars and gift count. There are no limits or warnings.

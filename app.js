@@ -37,6 +37,20 @@ const state = {
   installHint: !isStandalone() && isPhone() && !localStorage.getItem("installHintDismissed"),
 };
 
+// A link handed to us by the share sheet (Android, via the manifest's
+// share_target) or the iPhone Shortcut (?add=). Read once, then scrubbed from
+// the address bar so a reload doesn't re-open the sheet.
+function takeSharedLink() {
+  const q = new URLSearchParams(location.search);
+  const raw = q.get("add") || q.get("url") || q.get("text") || q.get("title") || "";
+  const m = raw.match(/https?:\/\/\S+/);
+  if (q.has("add") || q.has("url") || q.has("text") || q.has("title")) {
+    history.replaceState(null, "", location.pathname);
+  }
+  return m ? m[0] : null;
+}
+let pendingSharedLink = takeSharedLink();
+
 function isStandalone() {
   return window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
 }
@@ -67,12 +81,14 @@ const seriesVar = (i) => `var(--series-${(i % 6) + 1})`;
 const SERIES_TEXT_WHITE = new Set([1, 3]); // blue, coral: white labels
 
 let toastTimer;
-function toast(msg) {
+let toastUndo = null;
+function toast(msg, undo) {
   let el = document.querySelector(".toast");
   if (!el) { el = document.createElement("div"); el.className = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
-  el.textContent = msg;
+  toastUndo = undo || null;
+  el.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button type="button" class="toast-undo" data-action="undo">Undo</button>` : ""}`;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.remove(), 2600);
+  toastTimer = setTimeout(() => { el.remove(); toastUndo = null; }, undo ? 5000 : 2600);
 }
 
 // ---------------------------------------------------------------------------
@@ -142,6 +158,23 @@ async function saveGift(values, id) {
   toast(id ? "Saved" : "Added");
   return true;
 }
+
+// One-field update used by the status tap and wrapping night. Returns the
+// previous status so the toast can offer Undo.
+async function setStatus(id, status, { quiet = false } = {}) {
+  const g = state.gifts.find((x) => x.id === id);
+  if (!g || g.status === status) return false;
+  const before = g.status;
+  g.status = status; // optimistic
+  render();
+  const res = await state.client.from("gifts").update({ status }).eq("id", id).select().single();
+  if (res.error) { g.status = before; render(); toast(`Could not save: ${res.error.message}`); return false; }
+  upsertLocal(res.data);
+  render();
+  if (!quiet) toast(`${g.item}: ${status}`, () => setStatus(id, before, { quiet: true }));
+  return true;
+}
+const nextStatus = (s) => STATUSES[(STATUSES.indexOf(s) + 1) % STATUSES.length];
 
 async function deleteGift(id) {
   state.busy = true;
@@ -274,7 +307,7 @@ function renderDashboard() {
     ${state.loading && !state.gifts.length ? `<p class="notice">Loading…</p>` : ""}
     ${state.installHint ? renderInstallHint() : ""}
 
-    ${state.view === "gifts" ? renderGiftTable() : state.view === "report" ? renderReport() : `
+    ${state.view === "gifts" ? renderGiftTable() : state.view === "report" ? renderReport() : state.view === "wrap" ? renderWrap() : `
       ${renderBalanceSummary(per, leader)}
       ${renderKidCards(per, kidGifts)}
       ${renderChart(per)}
@@ -289,6 +322,7 @@ const ICONS = {
   plus: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
   list: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>`,
   report: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M9.5 4v16M14.5 4v16"/></svg>`,
+  wrap: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16v11H4z"/><path d="M12 9v11M4 14h16"/><path d="M12 9c-3 0-4.5-1.5-4.5-3S9 4 10.5 4 12 6 12 9zm0 0c3 0 4.5-1.5 4.5-3S15 4 13.5 4 12 6 12 9z"/></svg>`,
 };
 
 function renderTabBar() {
@@ -299,8 +333,63 @@ function renderTabBar() {
       ${tab("home", "Overview", "home")}
       <button type="button" class="tab tab-add" data-action="add">${ICONS.plus}<span>Add gift</span></button>
       ${tab("gifts", "Gifts", "list")}
+      ${tab("wrap", "Wrap", "wrap")}
       ${tab("report", "Report", "report")}
     </nav>`;
+}
+
+// Wrapping night: everything that has arrived, grouped by recipient, with a big
+// tap target to mark it wrapped and the gift-tag line (to whom, from whom).
+function renderWrap() {
+  const gifts = giftsForYear();
+  const groups = RECIPIENTS.map((r) => {
+    const mine = gifts.filter((g) => g.recipient === r);
+    return {
+      r,
+      toWrap: mine.filter((g) => g.status === "Arrived"),
+      wrapped: mine.filter((g) => g.status === "Wrapped"),
+      coming: mine.filter((g) => g.status === "Ordered"),
+      ideas: mine.filter((g) => g.status === "Idea"),
+    };
+  }).filter((x) => x.toWrap.length || x.wrapped.length || x.coming.length);
+  const totalToWrap = groups.reduce((a, x) => a + x.toWrap.length, 0);
+  const totalWrapped = groups.reduce((a, x) => a + x.wrapped.length, 0);
+  const totalComing = groups.reduce((a, x) => a + x.coming.length, 0);
+  const fromLine = (g) => BALANCE_SOURCES.has(g.source) ? `From ${g.source}` : `From ${g.source}`;
+  const row = (g, done) => `
+    <li class="${done ? "done" : ""}">
+      <button type="button" class="wrap-check" data-wrap="${esc(g.id)}" aria-pressed="${done}" aria-label="${done ? "Unwrap" : "Mark wrapped"}: ${esc(g.item)}">
+        <span class="box" aria-hidden="true">${done ? "✓" : ""}</span>
+        <span class="wrap-text">
+          <span class="item">${esc(g.item)}</span>
+          <span class="sub">To ${esc(g.recipient)} · ${fromLine(g)}${g.category ? ` · ${esc(g.category)}` : ""}${g.notes ? ` · ${esc(g.notes)}` : ""}</span>
+        </span>
+      </button>
+      <button type="button" class="btn btn-small wrap-edit" data-edit="${esc(g.id)}" aria-label="Edit ${esc(g.item)}">Edit</button>
+    </li>`;
+  return `
+    <section class="panel" aria-labelledby="h-wrap">
+      <div class="panel-head">
+        <h2 id="h-wrap">Wrapping night</h2>
+        <span class="kicker">${state.year}</span>
+      </div>
+      <ul class="status-list wrap-totals">
+        <li><span class="num">${totalToWrap}</span><span class="lbl">to wrap</span></li>
+        <li><span class="num">${totalWrapped}</span><span class="lbl">wrapped</span></li>
+        <li><span class="num">${totalComing}</span><span class="lbl">coming</span></li>
+      </ul>
+      <p class="kicker">Tap a gift when it's wrapped. The small line is what goes on the tag.</p>
+      ${groups.length ? groups.map(({ r, toWrap, wrapped, coming }) => `
+        <section class="wrap-group" aria-labelledby="wrap-${esc(r)}">
+          <h3 id="wrap-${esc(r)}">${esc(r)} <span class="kicker">${toWrap.length} to wrap · ${wrapped.length} wrapped${coming.length ? ` · ${coming.length} still coming` : ""}</span></h3>
+          ${toWrap.length || wrapped.length ? `
+            <ul class="wrap-list">
+              ${toWrap.map((g) => row(g, false)).join("")}
+              ${wrapped.map((g) => row(g, true)).join("")}
+            </ul>` : `<p class="empty">Nothing here yet.</p>`}
+          ${coming.length ? `<p class="sub wrap-coming">Still coming: ${coming.map((g) => esc(g.item)).join(", ")}</p>` : ""}
+        </section>`).join("") : `<p class="empty">Nothing has arrived yet. Mark gifts "Arrived" as they come in and they'll show up here.</p>`}
+    </section>`;
 }
 
 // One column per child: totals at the top, then every gift grouped by source.
@@ -323,7 +412,10 @@ function renderReport() {
     const groups = SOURCE_NAMES.map((src) => [src, mine.filter((g) => g.source === src)]).filter(([, l]) => l.length);
     return `
       <section class="rep-col" aria-labelledby="rep-${esc(k)}">
-        <h3 id="rep-${esc(k)}">${esc(k)}</h3>
+        <div class="rep-col-head">
+          <h3 id="rep-${esc(k)}">${esc(k)}</h3>
+          <button class="btn btn-small rep-share" type="button" data-share-kid="${esc(k)}" aria-label="Share ${esc(k)}'s list">Share list</button>
+        </div>
         <dl class="rep-stats">
           <div><dt>Us + Santa</dt><dd>${money(t.spend)}</dd></div>
           <div><dt>Gifts</dt><dd>${t.count}</dd></div>
@@ -508,7 +600,7 @@ function renderFamily(familyGifts) {
           ${familyGifts.map((g) => `
             <li data-edit="${esc(g.id)}" tabindex="0" role="button">
               <span><strong>${esc(g.item)}</strong><span class="sub">${esc(g.source)}${g.store ? " · " + esc(isUrl(g.store) ? hostOf(g.store) : g.store) : ""}</span></span>
-              <span style="text-align:right">${money(g.price)}<span class="sub"><span class="pill status-${esc(g.status)}">${esc(g.status)}</span></span></span>
+              <span style="text-align:right">${money(g.price)}<span class="sub">${statusButton(g)}</span></span>
             </li>`).join("")}
         </ul>` : `<p class="empty">No family gifts yet.</p>`}
     </section>`;
@@ -532,6 +624,60 @@ function renderStatus(gifts) {
         ${STATUSES.map((s, i) => `<li><span class="num">${counts[s]}</span><span class="lbl"><span class="swatch" style="background:${colors[i]}"></span>${s}</span></li>`).join("")}
       </ul>
     </section>`;
+}
+
+// Share / copy. The phone's share sheet when there is one (Messages, Mail,
+// WhatsApp…), otherwise the clipboard.
+function giftText(g) {
+  const bits = [g.item, Number(g.price) ? money(g.price) : null, g.store && !isUrl(g.store) ? g.store : null].filter(Boolean).join(" · ");
+  return `For ${g.recipient}: ${bits}${isUrl(g.store) ? `\n${g.store}` : ""}`;
+}
+function kidListText(kid) {
+  const mine = giftsForYear().filter((g) => g.recipient === kid);
+  const line = (g) => `• ${g.item}${Number(g.price) ? ` · ${money(g.price)}` : ""}${g.source !== US ? ` (${g.source})` : ""}${isUrl(g.store) ? `\n  ${g.store}` : g.store ? ` · ${g.store}` : ""}`;
+  return `${kid}'s list ${state.year}\n${mine.map(line).join("\n")}`;
+}
+async function shareText(title, text) {
+  if (navigator.share) {
+    try { await navigator.share({ title, text }); return; }
+    catch (err) { if (err?.name === "AbortError") return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast("Copied. Paste it into a text."); }
+  catch { showCopyBox(title, text); }
+}
+// Last resort when neither the share sheet nor the clipboard is available:
+// the text in a box, selected, with a Copy button.
+function showCopyBox(title, text) {
+  const existing = document.getElementById("copybox");
+  if (existing) existing.remove();
+  const dlg = document.createElement("dialog");
+  dlg.className = "sheet copybox";
+  dlg.id = "copybox";
+  dlg.innerHTML = `
+    <div class="sheet-body">
+      <div class="sheet-head"><h2 style="margin:0">${esc(title)}</h2><button class="btn btn-small" type="button" data-copy-close>Close</button></div>
+      <p class="kicker">Copy this and paste it into a text.</p>
+      <textarea class="copy-text" rows="6" readonly>${esc(text)}</textarea>
+      <div class="sheet-actions"><span class="spacer"></span><button class="btn btn-primary" type="button" data-copy-go>Copy</button></div>
+    </div>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.querySelector("[data-copy-close]").addEventListener("click", () => dlg.close());
+  dlg.querySelector("[data-copy-go]").addEventListener("click", async () => {
+    const ta = dlg.querySelector("textarea");
+    ta.focus(); ta.select();
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch { try { ok = document.execCommand("copy"); } catch { ok = false; } }
+    toast(ok ? "Copied." : "Select the text and copy it.");
+    if (ok) dlg.close();
+  });
+  dlg.showModal();
+  dlg.querySelector("textarea").select();
+}
+
+// Tappable status pill: advances Idea → Ordered → Arrived → Wrapped → Idea.
+function statusButton(g) {
+  return `<button type="button" class="pill pill-btn status-${esc(g.status)}" data-advance="${esc(g.id)}" data-stop aria-label="${esc(g.item)}: ${esc(g.status)}. Tap to mark ${esc(nextStatus(g.status))}">${esc(g.status)}</button>`;
 }
 
 function filteredSortedGifts() {
@@ -604,7 +750,7 @@ function renderGiftTable() {
             </div>
             <div class="gl-side">
               <span class="price">${money(g.price)}</span>
-              <span class="pill status-${esc(g.status)}">${esc(g.status)}</span>
+              ${statusButton(g)}
             </div>
           </li>`).join("")}
       </ul>
@@ -624,7 +770,7 @@ function renderGiftTable() {
                 <td>${esc(g.source)}</td>
                 <td>${esc(g.category || "")}</td>
                 <td class="num">${money(g.price)}</td>
-                <td><span class="pill status-${esc(g.status)}">${esc(g.status)}</span></td>
+                <td>${statusButton(g)}</td>
                 <td>${esc(g.bought_by || "")}</td>
               </tr>`).join("")}
           </tbody>
@@ -650,7 +796,10 @@ function openSheet(id) {
       <form id="gift-form" method="dialog" novalidate>
         <div class="sheet-head">
           <h2 id="sheet-title" style="margin:0">${g ? "Edit gift" : "Add gift"}</h2>
-          <button class="btn btn-small" type="button" data-action="close">Close</button>
+          <span class="sheet-head-actions">
+            ${g ? `<button class="btn btn-small" type="button" data-action="share" aria-label="Share this gift">Share</button>` : ""}
+            <button class="btn btn-small" type="button" data-action="close">Close</button>
+          </span>
         </div>
         <fieldset><legend>For</legend>${radios("recipient", RECIPIENTS, v.recipient)}</fieldset>
         <label class="field"><span>Item</span><input type="text" name="item" value="${esc(v.item)}" required autocomplete="off" enterkeyhint="next"></label>
@@ -824,6 +973,12 @@ document.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
+  const adv = e.target.closest("[data-advance]");
+  if (adv) { e.stopPropagation(); const g = state.gifts.find((x) => x.id === adv.dataset.advance); if (g) setStatus(g.id, nextStatus(g.status)); return; }
+  const wrapBtn = e.target.closest("[data-wrap]");
+  if (wrapBtn) { const g = state.gifts.find((x) => x.id === wrapBtn.dataset.wrap); if (g) setStatus(g.id, g.status === "Wrapped" ? "Arrived" : "Wrapped"); return; }
+  if (e.target.closest("[data-action=undo]")) { const fn = toastUndo; toastUndo = null; document.querySelector(".toast")?.remove(); if (fn) fn(); return; }
+
   const stop = e.target.closest("[data-stop]");
   if (stop) { e.stopPropagation(); return; }
 
@@ -833,6 +988,11 @@ document.addEventListener("click", async (e) => {
     if (action === "signout") { await state.client.auth.signOut(); return; }
     if (action === "add") { openSheet(null); return; }
     if (action === "print") { window.print(); return; }
+    if (action === "share") {
+      const g = state.gifts.find((x) => x.id === state.editing);
+      if (g) shareText(g.item, giftText(g));
+      return;
+    }
     if (action === "dismiss-install") {
       state.installHint = false;
       try { localStorage.setItem("installHintDismissed", "1"); } catch { /* private mode */ }
@@ -856,6 +1016,9 @@ document.addEventListener("click", async (e) => {
       return;
     }
   }
+
+  const shareKid = e.target.closest("[data-share-kid]");
+  if (shareKid) { shareText(`${shareKid.dataset.shareKid}'s list`, kidListText(shareKid.dataset.shareKid)); return; }
 
   const tabBtn = e.target.closest("[data-view]");
   if (tabBtn) {
@@ -927,7 +1090,16 @@ document.addEventListener("change", (e) => {
   async function onSignedIn() {
     await checkMembership();
     render();
-    if (state.member) { subscribeRealtime(); await loadGifts(); }
+    if (state.member) {
+      subscribeRealtime();
+      await loadGifts();
+      if (pendingSharedLink) {
+        const url = pendingSharedLink; pendingSharedLink = null;
+        openSheet(null);
+        const store = document.querySelector("#gift-form [name=store]");
+        if (store) { store.value = url; runLookup(url); }
+      }
+    }
   }
 
   if (state.session) onSignedIn();
