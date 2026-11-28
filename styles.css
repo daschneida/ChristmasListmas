@@ -1,4 +1,4 @@
-/* Household Budget — mobile-first styles.
+/* ChristmasListmas — mobile-first styles.
    Palette and type follow the Crystaphase brand tokens: white surface, black ink,
    teal titles, blue/light-blue/coral accents, square corners, no shadows. */
 
@@ -58,11 +58,17 @@ html, body {
   line-height: 1.4;
   -webkit-text-size-adjust: 100%;
 }
+/* App feel: no rubber-band scroll past the ends, no grey tap flash, no 300ms tap delay. */
+html { overscroll-behavior: none; }
+body { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.topbar, .tabbar, .btn, .segmented, .tab, .pill, .card h3, .gift-list .price { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* 16px inputs stop iOS zooming into the field on focus. */
+input, select, textarea { font-size: 16px; }
 
 #app {
   max-width: 760px;
   margin: 0 auto;
-  padding: 0 var(--space) calc(var(--space) * 6 + env(safe-area-inset-bottom));
+  padding: 0 var(--space) calc(84px + env(safe-area-inset-bottom));
 }
 
 h1, h2, h3 { margin: 0; font-weight: 700; line-height: 1.15; }
@@ -230,7 +236,7 @@ details.table-view summary { cursor: pointer; font-size: 14px; color: var(--blue
 
 /* ---------- Gift list ---------- */
 .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
-.filters select { min-height: 40px; font-size: 14px; }
+.filters select { min-height: 44px; }
 .filters-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 4px; }
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 calc(var(--space) * -1); padding: 0 var(--space); }
 .gift-table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 14px; }
@@ -259,11 +265,47 @@ details.table-view summary { cursor: pointer; font-size: 14px; color: var(--blue
 .plain-list li:first-child { border-top: 0; }
 .plain-list .sub { display: block; font-size: 13px; }
 
-/* ---------- Add button ---------- */
-.fab {
-  position: fixed; right: var(--space); bottom: calc(var(--space) + env(safe-area-inset-bottom)); z-index: 6;
-  min-height: 52px; padding: 0 20px; font-size: 17px;
+/* ---------- Gift list (phones) ---------- */
+.gift-list { list-style: none; margin: 0 calc(var(--space) * -1); padding: 0; border-top: 1px solid var(--rule); }
+.gift-list li {
+  display: flex; align-items: center; gap: 12px; padding: 10px var(--space);
+  border-bottom: 1px solid var(--rule); cursor: pointer; min-height: 56px;
 }
+.gift-list li:active { background: var(--surface-alt); }
+.gift-list .gl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.gift-list .item { font-weight: 600; line-height: 1.25; }
+.gift-list .sub { font-size: 13px; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gift-list .sub.note { white-space: normal; }
+.gift-list .gl-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.gift-list .price { font-weight: 600; font-variant-numeric: tabular-nums; }
+.table-wrap { display: none; }
+@media (min-width: 700px) {
+  .gift-list { display: none; }
+  .table-wrap { display: block; }
+}
+
+/* ---------- Bottom tab bar ---------- */
+.tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  background: var(--surface); border-top: 1.33px solid var(--rule);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.tab {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-height: 56px; padding: 6px 4px; border: 0; background: none; color: var(--ink); cursor: pointer;
+  font-size: 11.5px; font-weight: 600; letter-spacing: .01em;
+}
+.tab svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: square; stroke-linejoin: miter; }
+.tab.active { color: var(--blue); }
+.tab:active { background: var(--surface-alt); }
+.tab:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+.tab-add svg { background: var(--blue); stroke: var(--white); stroke-width: 2.2; width: 40px; height: 32px; padding: 4px 8px; margin: -4px 0; }
+@media (min-width: 600px) { .tabbar { max-width: 760px; margin: 0 auto; border-left: 1.33px solid var(--rule); border-right: 1.33px solid var(--rule); } }
+
+/* Install hint */
+.install-hint { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; font-size: 14px; }
+.install-hint .linkish { flex: none; }
 
 /* ---------- Dialog ---------- */
 dialog.sheet {
@@ -273,6 +315,9 @@ dialog.sheet {
 }
 @media (min-width: 600px) { dialog.sheet { margin: auto; } }
 dialog.sheet::backdrop { background: rgba(0, 0, 0, .45); }
+dialog.sheet[open] { animation: sheet-up .22s ease-out; }
+@keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { dialog.sheet[open] { animation: none; } }
 dialog.sheet form { padding: var(--space) var(--space) calc(var(--space) + env(safe-area-inset-bottom)); overflow-y: auto; max-height: 92dvh; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .sheet-actions { display: flex; gap: 8px; margin-top: 8px; }
@@ -282,7 +327,7 @@ dialog.sheet form { padding: var(--space) var(--space) calc(var(--space) + env(s
 .price-input::before { content: "$"; position: absolute; left: 10px; top: 50%; transform: translateY(-50%); }
 
 .toast {
-  position: fixed; left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: calc(72px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: var(--chocolate); color: var(--white); padding: 8px 14px; font-size: 14px; z-index: 7;
   max-width: calc(100% - 32px);
 }
@@ -293,3 +338,54 @@ dialog.sheet form { padding: var(--space) var(--space) calc(var(--space) + env(s
 .lookup-warn { border-left-color: var(--coral); background: #fbeeeb; }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--blue); text-decoration: underline; cursor: pointer; }
 .linkish:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* ---------- Report: one column per child ---------- */
+.rep-note { margin-bottom: 12px; }
+.report {
+  display: grid; grid-template-columns: repeat(3, minmax(180px, 1fr)); gap: 12px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  margin: 0 calc(var(--space) * -1); padding: 0 var(--space) 8px;
+  scroll-snap-type: x proximity;
+}
+.rep-col { border: 1.33px solid var(--rule); padding: 12px; min-width: 0; scroll-snap-align: start; }
+.rep-col h3 { font-size: 20px; margin-bottom: 8px; }
+.rep-stats { margin: 0 0 8px; padding: 0 0 8px; border-bottom: 1.33px solid var(--rule); }
+.rep-stats div { display: flex; justify-content: space-between; gap: 8px; font-size: 13.5px; padding: 2px 0; }
+.rep-stats dt { margin: 0; }
+.rep-stats dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.rep-stats div:first-child dd { color: var(--blue); font-size: 17px; }
+.rep-check { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; margin-bottom: 8px; }
+.rep-check .done { color: var(--deep-green); font-weight: 600; }
+.rep-check .missing { opacity: .7; }
+.rep-col h4, .rep-family h4 {
+  display: flex; justify-content: space-between; gap: 8px; margin: 10px 0 4px;
+  font-size: 14px; color: var(--blue); border-bottom: 1px solid var(--rule); padding-bottom: 2px;
+}
+.rep-col h4 span, .rep-family h4 span { font-weight: 400; color: var(--ink); font-variant-numeric: tabular-nums; }
+.rep-gifts { list-style: none; margin: 0; padding: 0; }
+.rep-gifts li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--gray-100); font-size: 14px; }
+.rep-gifts li:last-child { border-bottom: 0; }
+.rep-gifts .rg-name { grid-column: 1; line-height: 1.25; }
+.rep-gifts .rg-name em { font-style: normal; font-size: 12px; opacity: .75; white-space: nowrap; }
+.rep-gifts .rg-price { grid-column: 2; grid-row: 1; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rep-gifts .pill { grid-column: 2; grid-row: 2; justify-self: end; font-size: 11px; }
+.rep-family { margin-top: var(--space); }
+
+@media print {
+  @page { margin: 12mm; }
+  html, body { background: #fff; }
+  .topbar, .tabbar, .install-hint, .rep-print, .notice, .error, .toast { display: none !important; }
+  #app { max-width: none; padding: 0; }
+  section.panel { border: 0; padding: 0; margin: 0; }
+  .report { display: grid; grid-template-columns: repeat(3, 1fr); overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .rep-col { break-inside: avoid; page-break-inside: avoid; }
+  body { font-size: 12px; }
+  .rep-col h3 { font-size: 16px; }
+  .rep-gifts li, .rep-stats div { font-size: 11px; }
+  .pill { border: 1px solid #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
+/* Narrow phones: keep the title, year and sign-out on one line. */
+.topbar h1 { white-space: nowrap; }
+.topbar .controls .btn-small { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
+@media (max-width: 430px) { .topbar h1 { font-size: 22px; } }

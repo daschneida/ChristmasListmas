@@ -115,6 +115,8 @@ type the details in. Amazon is hit-or-miss for the same reason.
 - Supabase free-tier projects pause after about a week with no activity. If the
   site says it cannot load, open the Supabase dashboard and click **Restore**.
   Nothing is lost.
-- Add the site to a phone home screen (Share → Add to Home Screen on iPhone). It
-  shows as "Listmas".
+- Add the site to a phone home screen (Share → Add to Home Screen on iPhone;
+  browser menu → Add to Home screen on Android). It opens full-screen with no
+  browser bar, with its own icon, named "Listmas". The app shows a one-time hint
+  until you do.
 - The page has a `noindex` tag and shows only a sign-in form until logged in.

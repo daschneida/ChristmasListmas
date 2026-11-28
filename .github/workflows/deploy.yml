@@ -35,7 +35,8 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp index.html styles.css app.js config.js dist/
+          cp index.html styles.css app.js config.js manifest.webmanifest sw.js dist/
+          cp -R icons dist/icons
           touch dist/.nojekyll
           node -e '
             const { SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;

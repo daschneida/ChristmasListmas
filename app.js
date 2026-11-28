@@ -33,7 +33,15 @@ const state = {
   editing: null, // null | "new" | gift id
   authError: null,
   busy: false,
+  view: "home", // "home" | "gifts"
+  installHint: !isStandalone() && isPhone() && !localStorage.getItem("installHintDismissed"),
 };
+
+function isStandalone() {
+  return window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
+}
+function isPhone() { return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent); }
+const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 const app = document.getElementById("app");
 const sheetRoot = document.createElement("div");
@@ -264,15 +272,105 @@ function renderDashboard() {
 
     ${state.loadError ? `<div class="error" role="alert">Could not load gifts: ${esc(state.loadError)}</div>` : ""}
     ${state.loading && !state.gifts.length ? `<p class="notice">Loading…</p>` : ""}
+    ${state.installHint ? renderInstallHint() : ""}
 
-    ${renderBalanceSummary(per, leader)}
-    ${renderKidCards(per, kidGifts)}
-    ${renderChart(per)}
-    ${renderFamily(familyGifts)}
-    ${renderStatus(gifts)}
-    ${renderGiftTable()}
+    ${state.view === "gifts" ? renderGiftTable() : state.view === "report" ? renderReport() : `
+      ${renderBalanceSummary(per, leader)}
+      ${renderKidCards(per, kidGifts)}
+      ${renderChart(per)}
+      ${renderFamily(familyGifts)}
+      ${renderStatus(gifts)}`}
 
-    <button class="btn btn-primary fab" type="button" data-action="add">+ Add gift</button>`;
+    ${renderTabBar()}`;
+}
+
+const ICONS = {
+  home: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5"/><path d="M10 20v-5h4v5"/></svg>`,
+  plus: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
+  list: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>`,
+  report: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M9.5 4v16M14.5 4v16"/></svg>`,
+};
+
+function renderTabBar() {
+  const tab = (view, label, icon) =>
+    `<button type="button" class="tab ${state.view === view ? "active" : ""}" data-view="${view}" ${state.view === view ? 'aria-current="page"' : ""}>${ICONS[icon]}<span>${label}</span></button>`;
+  return `
+    <nav class="tabbar" aria-label="Main">
+      ${tab("home", "Overview", "home")}
+      <button type="button" class="tab tab-add" data-action="add">${ICONS.plus}<span>Add gift</span></button>
+      ${tab("gifts", "Gifts", "list")}
+      ${tab("report", "Report", "report")}
+    </nav>`;
+}
+
+// One column per child: totals at the top, then every gift grouped by source.
+function renderReport() {
+  const gifts = giftsForYear();
+  const kidGifts = gifts.filter((g) => g.recipient !== FAMILY);
+  const familyGifts = gifts.filter((g) => g.recipient === FAMILY);
+  const per = kidTotals(kidGifts);
+  const sum = (list) => list.reduce((a, g) => a + (Number(g.price) || 0), 0);
+  const giftLine = (g) => `
+    <li>
+      <span class="rg-name">${esc(g.item)}${g.category ? ` <em>${esc(g.category)}</em>` : ""}</span>
+      <span class="rg-price">${money(g.price)}</span>
+      <span class="pill status-${esc(g.status)}">${esc(g.status)}</span>
+    </li>`;
+  const column = (k) => {
+    const mine = kidGifts.filter((g) => g.recipient === k);
+    const t = per[k];
+    const wrapped = mine.filter((g) => g.status === "Wrapped").length;
+    const groups = SOURCE_NAMES.map((src) => [src, mine.filter((g) => g.source === src)]).filter(([, l]) => l.length);
+    return `
+      <section class="rep-col" aria-labelledby="rep-${esc(k)}">
+        <h3 id="rep-${esc(k)}">${esc(k)}</h3>
+        <dl class="rep-stats">
+          <div><dt>Us + Santa</dt><dd>${money(t.spend)}</dd></div>
+          <div><dt>Gifts</dt><dd>${t.count}</dd></div>
+          <div><dt>Grandparents</dt><dd>${money(t.grandSpend)} · ${t.grandCount}</dd></div>
+          <div><dt>Everything</dt><dd>${money(t.total)} · ${mine.length}</dd></div>
+          <div><dt>Wrapped</dt><dd>${wrapped} of ${mine.length}</dd></div>
+        </dl>
+        <div class="rep-check" aria-label="Want, need, wear, read">
+          ${checklistFor(k, kidGifts).map(({ cat, items }) => `<span class="${items.length ? "done" : "missing"}">${items.length ? "✓" : "–"} ${cat}</span>`).join("")}
+        </div>
+        ${groups.length ? groups.map(([src, l]) => `
+          <h4>${esc(src)} <span>${money(sum(l))} · ${l.length}</span></h4>
+          <ul class="rep-gifts">${l.map(giftLine).join("")}</ul>`).join("") : `<p class="empty">No gifts yet.</p>`}
+      </section>`;
+  };
+  return `
+    <section class="panel report-panel" aria-labelledby="h-report">
+      <div class="panel-head">
+        <h2 id="h-report">Report ${state.year}</h2>
+        <button class="btn btn-small rep-print" type="button" data-action="print">Print / PDF</button>
+      </div>
+      <p class="kicker rep-note">Balance counts Us + Santa only. Grandparent gifts are listed for reference.</p>
+      <div class="report">
+        ${KIDS.map(column).join("")}
+      </div>
+      ${familyGifts.length ? `
+        <section class="rep-family" aria-labelledby="rep-family">
+          <h4 id="rep-family">Family <span>${money(sum(familyGifts))} · ${familyGifts.length}</span></h4>
+          <ul class="rep-gifts">${familyGifts.map((g) => `
+            <li>
+              <span class="rg-name">${esc(g.item)} <em>${esc(g.source)}</em></span>
+              <span class="rg-price">${money(g.price)}</span>
+              <span class="pill status-${esc(g.status)}">${esc(g.status)}</span>
+            </li>`).join("")}</ul>
+        </section>` : ""}
+    </section>`;
+}
+
+function renderInstallHint() {
+  const how = IS_IOS
+    ? "tap <strong>Share</strong> in Safari, then <strong>Add to Home Screen</strong>."
+    : "open the browser menu and choose <strong>Add to Home screen</strong> or <strong>Install app</strong>.";
+  return `
+    <div class="notice install-hint">
+      <span>To use this as an app with no browser bar, ${how}</span>
+      <button type="button" class="linkish" data-action="dismiss-install">Dismiss</button>
+    </div>`;
 }
 
 function renderBalanceSummary(per, leader) {
@@ -473,27 +571,43 @@ function renderGiftTable() {
     const arrow = active ? (state.sort.asc ? "▲" : "▼") : "";
     return `<th scope="col" class="${cls}" aria-sort="${active ? (state.sort.asc ? "ascending" : "descending") : "none"}"><button type="button" data-sort="${col}">${label} <span aria-hidden="true">${arrow}</span></button></th>`;
   };
+  const SORTS = [
+    ["created_at:desc", "Newest first"], ["item:asc", "Name A–Z"], ["price:desc", "Price: high to low"],
+    ["price:asc", "Price: low to high"], ["recipient:asc", "By child"], ["status:asc", "By status"],
+  ];
+  const sortValue = `${state.sort.col}:${state.sort.asc ? "asc" : "desc"}`;
+  const meta = (g) => [g.recipient, g.source, g.category, g.store ? (isUrl(g.store) ? hostOf(g.store) : g.store) : null].filter(Boolean).map(esc).join(" · ");
   return `
     <section class="panel" aria-labelledby="h-gifts">
       <div class="panel-head">
-        <h2 id="h-gifts">All gifts</h2>
-        <button class="btn btn-small" type="button" data-action="add">+ Add</button>
+        <h2 id="h-gifts">Gifts</h2>
+        <span class="kicker">${plural(rows.length, "gift")} · ${money(total)} · ${state.year}</span>
       </div>
       <div class="filters">
         ${sel("recipient", "Recipients", RECIPIENTS, state.filters.recipient)}
         ${sel("source", "Sources", SOURCE_NAMES, state.filters.source)}
         ${sel("status", "Statuses", STATUSES, state.filters.status)}
-        <label><span class="sr-only">Year</span>
-          <select data-action="year" aria-label="Year">
-            ${yearsAvailable().map((y) => `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`).join("")}
+        <label><span class="sr-only">Sort</span>
+          <select data-sort-select aria-label="Sort">
+            ${SORTS.map(([v, l]) => `<option value="${v}" ${v === sortValue ? "selected" : ""}>${l}</option>`).join("")}
           </select>
         </label>
       </div>
-      <div class="filters-meta">
-        <span>${plural(rows.length, "gift")} · ${money(total)}</span>
-        <span>Tap a row to edit</span>
-      </div>
       ${rows.length ? `
+      <ul class="gift-list">
+        ${rows.map((g) => `
+          <li data-edit="${esc(g.id)}" tabindex="0">
+            <div class="gl-main">
+              <span class="item">${esc(g.item)}</span>
+              <span class="sub">${meta(g)}</span>
+              ${g.notes ? `<span class="sub note">${esc(g.notes)}</span>` : ""}
+            </div>
+            <div class="gl-side">
+              <span class="price">${money(g.price)}</span>
+              <span class="pill status-${esc(g.status)}">${esc(g.status)}</span>
+            </div>
+          </li>`).join("")}
+      </ul>
       <div class="table-wrap">
         <table class="gift-table">
           <thead><tr>
@@ -718,6 +832,13 @@ document.addEventListener("click", async (e) => {
     const action = actionEl.dataset.action;
     if (action === "signout") { await state.client.auth.signOut(); return; }
     if (action === "add") { openSheet(null); return; }
+    if (action === "print") { window.print(); return; }
+    if (action === "dismiss-install") {
+      state.installHint = false;
+      try { localStorage.setItem("installHintDismissed", "1"); } catch { /* private mode */ }
+      render();
+      return;
+    }
     if (action === "close") { closeSheet(); return; }
     if (action === "lookup") {
       const url = document.querySelector("#gift-form [name=store]")?.value.trim();
@@ -734,6 +855,12 @@ document.addEventListener("click", async (e) => {
       if (g && confirm(`Delete "${g.item}"?`)) { if (await deleteGift(id)) { closeSheet(); render(); } }
       return;
     }
+  }
+
+  const tabBtn = e.target.closest("[data-view]");
+  if (tabBtn) {
+    if (state.view !== tabBtn.dataset.view) { state.view = tabBtn.dataset.view; render(); window.scrollTo(0, 0); }
+    return;
   }
 
   const sortBtn = e.target.closest("[data-sort]");
@@ -766,6 +893,12 @@ document.addEventListener("change", (e) => {
   const t = e.target;
   if (t.matches("[data-action=year]")) { state.year = Number(t.value); render(); return; }
   if (t.matches("[data-filter]")) { state.filters[t.dataset.filter] = t.value; render(); return; }
+  if (t.matches("[data-sort-select]")) {
+    const [col, dir] = t.value.split(":");
+    state.sort = { col, asc: dir === "asc" };
+    render();
+    return;
+  }
   if (t.matches("#gift-form [name=source]")) {
     const fs = document.getElementById("category-field");
     const isUs = t.value === US;
@@ -778,6 +911,9 @@ document.addEventListener("change", (e) => {
 // Boot
 // ---------------------------------------------------------------------------
 (async function boot() {
+  if ("serviceWorker" in navigator && !ENV.MOCK) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
   try {
     state.client = await makeClient();
   } catch (err) {
