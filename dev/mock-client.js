@@ -91,6 +91,20 @@ export function createMockClient() {
       async signOut() { session = null; emitAuth("SIGNED_OUT"); return { error: null }; },
     },
     from: query,
+    functions: {
+      // Stand-in for the fetch-product edge function. Hosts containing "target"
+      // return a name only, "blocked" returns a store error, anything else both.
+      async invoke(name, { body } = {}) {
+        if (name !== "fetch-product") return { data: null, error: { message: `unknown function ${name}` } };
+        await new Promise((r) => setTimeout(r, 700));
+        let host = body?.url || "";
+        try { host = new URL(body.url).hostname.replace(/^www\./, ""); } catch { /* keep raw */ }
+        if (/blocked/.test(host)) return { data: { error: "That store blocks automatic lookups", host }, error: null };
+        const title = `Sample toy from ${host}`;
+        if (/target/.test(host)) return { data: { title, price: null, currency: null, image: null, host }, error: null };
+        return { data: { title, price: 24.99, currency: "USD", image: null, host }, error: null };
+      },
+    },
     async rpc(name) { return name === "is_household_member" ? { data: !!session, error: null } : { data: null, error: { message: `unknown rpc ${name}` } }; },
     channel() {
       const ch = {

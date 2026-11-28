@@ -1,4 +1,4 @@
-// Household Budget — front end.
+// ChristmasListmas — front end.
 // Static ES module. Talks to Supabase directly; row-level security in the
 // database is the real access control, the UI only hides things until login.
 
@@ -554,7 +554,8 @@ function openSheet(id) {
         <label class="field"><span>Bought by</span>
           <select name="bought_by"><option value="">—</option>${BUYERS.map((b) => `<option value="${esc(b)}" ${b === v.bought_by ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>
         </label>
-        <label class="field"><span>Store or link</span><input type="text" name="store" value="${esc(v.store)}" autocomplete="off" inputmode="url" placeholder="Target, or https://…"></label>
+        <label class="field"><span>Store or link</span><input type="text" name="store" value="${esc(v.store)}" autocomplete="off" inputmode="url" placeholder="Paste a link to fill in name and price"></label>
+        <div class="lookup" id="lookup" hidden></div>
         <label class="field"><span>Notes</span><textarea name="notes" rows="2">${esc(v.notes)}</textarea></label>
         <div class="sheet-actions">
           ${g ? `<button class="btn btn-danger" type="button" data-action="delete">Delete</button>` : ""}
@@ -567,7 +568,93 @@ function openSheet(id) {
   const dlg = document.getElementById("sheet");
   dlg.addEventListener("close", () => { state.editing = null; sheetRoot.innerHTML = ""; });
   dlg.showModal();
-  if (!g) dlg.querySelector("[name=item]").focus();
+  resetLookup();
+  if (!g) dlg.querySelector("[name=store]").focus();
+}
+
+// ---------------------------------------------------------------------------
+// Link lookup: paste a store link, the fetch-product edge function returns the
+// page's product name and price, and empty fields get filled in.
+// ---------------------------------------------------------------------------
+const lookup = { seq: 0, timer: null, lastUrl: null, found: null, filled: { item: null, price: null } };
+
+function resetLookup() {
+  clearTimeout(lookup.timer);
+  lookup.seq++;
+  Object.assign(lookup, { timer: null, lastUrl: null, found: null, filled: { item: null, price: null } });
+}
+
+function scheduleLookup(input) {
+  clearTimeout(lookup.timer);
+  const url = input.value.trim();
+  if (!isUrl(url) || url === lookup.lastUrl) return;
+  lookup.timer = setTimeout(() => runLookup(url), 500);
+}
+
+function lookupStatus(html, kind = "") {
+  const el = document.getElementById("lookup");
+  if (!el) return;
+  el.hidden = false;
+  el.className = "lookup" + (kind ? ` lookup-${kind}` : "");
+  el.innerHTML = html;
+}
+
+function applyLookup(data, force) {
+  const form = document.getElementById("gift-form");
+  if (!form) return [];
+  const itemEl = form.querySelector("[name=item]");
+  const priceEl = form.querySelector("[name=price]");
+  const filled = [];
+  if (data.title && (force || !itemEl.value.trim() || itemEl.value === lookup.filled.item)) {
+    itemEl.value = data.title; lookup.filled.item = data.title; filled.push("name");
+  }
+  if (data.price && (force || priceEl.value === "" || Number(priceEl.value) === lookup.filled.price)) {
+    priceEl.value = data.price; lookup.filled.price = data.price; filled.push("price");
+  }
+  return filled;
+}
+
+async function runLookup(url) {
+  if (!document.getElementById("gift-form")) return;
+  const seq = ++lookup.seq;
+  lookup.lastUrl = url;
+  lookup.found = null;
+  lookupStatus(`Looking up ${esc(hostOf(url))}…`);
+
+  let data = null, error = null;
+  try {
+    ({ data, error } = await state.client.functions.invoke("fetch-product", { body: { url } }));
+  } catch (err) { error = err; }
+  if (seq !== lookup.seq || !document.getElementById("gift-form")) return;
+
+  const retry = `<button type="button" class="linkish" data-action="lookup">Try again</button>`;
+  if (error) {
+    const status = error?.context?.status;
+    const msg = status === 404 ? "Link lookup is not set up yet (see SETUP.md, step 8)."
+      : status === 401 || status === 403 ? "Lookup not allowed for this account."
+      : "Could not reach the lookup service.";
+    lookupStatus(`${esc(msg)} ${retry}`, "warn");
+    return;
+  }
+  if (!data || data.error) {
+    lookupStatus(`${esc(data?.error || "Lookup failed")}. Enter the name and price yourself. ${retry}`, "warn");
+    return;
+  }
+  if (!data.title && !data.price) {
+    lookupStatus(`Couldn't find a name or price on that page. Enter them yourself.`, "warn");
+    return;
+  }
+
+  lookup.found = data;
+  const host = esc(data.host || hostOf(url));
+  const filled = applyLookup(data, false);
+  const summary = [data.title ? `“${esc(data.title)}”` : null, data.price ? esc(money(data.price)) : null].filter(Boolean).join(", ");
+  if (filled.length) {
+    const missing = data.title && !data.price ? " The page doesn't show a price, so enter it." : !data.title && data.price ? " Add the name." : "";
+    lookupStatus(`Filled in the ${filled.join(" and ")} from ${host}.${missing}`, "ok");
+  } else {
+    lookupStatus(`Found ${summary} on ${host}. <button type="button" class="linkish" data-action="lookup-apply">Use it</button>`);
+  }
 }
 
 function closeSheet() {
@@ -632,6 +719,15 @@ document.addEventListener("click", async (e) => {
     if (action === "signout") { await state.client.auth.signOut(); return; }
     if (action === "add") { openSheet(null); return; }
     if (action === "close") { closeSheet(); return; }
+    if (action === "lookup") {
+      const url = document.querySelector("#gift-form [name=store]")?.value.trim();
+      if (isUrl(url)) runLookup(url);
+      return;
+    }
+    if (action === "lookup-apply") {
+      if (lookup.found) { applyLookup(lookup.found, true); lookupStatus(`Filled in from ${esc(lookup.found.host || "the link")}.`, "ok"); }
+      return;
+    }
     if (action === "delete") {
       const id = state.editing;
       const g = state.gifts.find((x) => x.id === id);
@@ -660,6 +756,10 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
   const t = e.target;
   if (t.matches("[data-edit], [data-chart]")) { e.preventDefault(); t.click(); }
+});
+
+document.addEventListener("input", (e) => {
+  if (e.target.matches("#gift-form [name=store]")) scheduleLookup(e.target);
 });
 
 document.addEventListener("change", (e) => {

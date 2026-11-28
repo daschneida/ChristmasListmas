@@ -1,0 +1,8 @@
+# Used by the Supabase CLI when deploying edge functions. The project ref is
+# public (it is in the site's Supabase URL); no secrets live here.
+project_id = "cxirnlnqtcuzzphlhuba"
+
+[functions.fetch-product]
+# The function checks household membership itself (see index.ts). Leaving the
+# gateway's legacy-JWT check off keeps it working with the newer publishable keys.
+verify_jwt = false

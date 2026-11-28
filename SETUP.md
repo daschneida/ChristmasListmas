@@ -75,6 +75,41 @@ Settings → Pages.
 Edit `config.js`: the second buyer name and the two grandparent source names are
 placeholders. Commit and push; the site redeploys.
 
+## 8. Link lookup (paste a link, get name and price)
+
+Pasting a store link into **Store or link** on the add-gift sheet fills in the
+item name and price. Browsers cannot read other sites directly, so a tiny
+Supabase Edge Function (`supabase/functions/fetch-product`) does the fetch. It
+only answers signed-in household members. Deploy it once, either way below.
+
+**Option A: from the GitHub repo (recommended, redeploys on every change).**
+
+1. Go to https://supabase.com/dashboard/account/tokens and click **Generate new
+   token**. Name it `github-deploy`, copy the token.
+2. In the GitHub repo: **Settings → Secrets and variables → Actions → Secrets
+   tab → New repository secret**. Name `SUPABASE_ACCESS_TOKEN`, paste the token.
+   (Or in a terminal: `gh secret set SUPABASE_ACCESS_TOKEN` and paste when asked.)
+3. Open the **Actions** tab, choose **Deploy Supabase function**, click **Run
+   workflow**. From then on it redeploys whenever `supabase/functions/` changes.
+
+**Option B: paste it into the dashboard.**
+
+1. Supabase dashboard → **Edge Functions → Deploy a new function → Via Editor**.
+2. Name it exactly `fetch-product`. Paste `supabase/functions/fetch-product/index.ts`
+   as `index.ts`, add a second file `parse.ts` with the contents of
+   `supabase/functions/fetch-product/parse.ts`.
+3. Turn **Verify JWT with legacy secret** off (the function checks household
+   membership itself), then **Deploy**.
+
+Until the function exists, the sheet shows "Link lookup is not set up yet" and
+everything else still works.
+
+What to expect: it reads the page's standard product tags, which most shops
+publish (Walmart tested: name and price). Target hides prices from anything
+but a real browser, so Target links fill in the name only. Some sites (Lego and
+Etsy in a quick test) block automated visits entirely; the sheet says so and you
+type the details in. Amazon is hit-or-miss for the same reason.
+
 ## Notes
 
 - Supabase free-tier projects pause after about a week with no activity. If the

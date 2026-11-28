@@ -286,3 +286,10 @@ dialog.sheet form { padding: var(--space) var(--space) calc(var(--space) + env(s
   background: var(--chocolate); color: var(--white); padding: 8px 14px; font-size: 14px; z-index: 7;
   max-width: calc(100% - 32px);
 }
+
+/* Link lookup status under the store field */
+.lookup { font-size: 13.5px; line-height: 1.4; margin: -6px 0 12px; padding: 6px 10px; border-left: 3px solid var(--gray-300); background: var(--surface-alt); }
+.lookup-ok { border-left-color: var(--teal); }
+.lookup-warn { border-left-color: var(--coral); background: #fbeeeb; }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--blue); text-decoration: underline; cursor: pointer; }
+.linkish:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
