@@ -38,4 +38,4 @@ jobs:
 
       - name: Deploy fetch-product
         if: steps.token.outputs.present == 'true'
-        run: supabase functions deploy fetch-product --remote cxirnlnqtcuzzphlhuba --no-verify-jwt --yes
+        run: supabase functions deploy fetch-product --remote=cxirnlnqtcuzzphlhuba --no-verify-jwt --yes
